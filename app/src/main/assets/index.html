@@ -1,0 +1,621 @@
+<!doctype html>
+<html lang="it">
+<head>
+<script>
+/* Native speech bridge polyfill — Allenamento Pronuncia Inglese (Android app).
+ *
+ * This script runs ONLY inside the Android app, where window.AndroidSpeech
+ * (the Java @JavascriptInterface bridge in MainActivity) exists. In a normal
+ * browser it does nothing, so the page keeps its original Web Speech APIs.
+ *
+ * Why it exists: Android's System WebView does not provide a working
+ * speechSynthesis (Chromium disables it in WebView), and speech recognition
+ * only works if the host app grants the microphone. The polyfill replaces
+ * both APIs with the same interface, backed by Android TextToSpeech and
+ * Android SpeechRecognizer, so the page's code needs no changes.
+ */
+(function () {
+  if (!window.AndroidSpeech) return;
+  var bridge = window.AndroidSpeech;
+
+  /* ---------- speechSynthesis -> Android TextToSpeech ---------- */
+  var ttsVoices = [
+    { lang: 'en-US', name: 'English (United States)', default: true, localService: true },
+    { lang: 'en-GB', name: 'English (United Kingdom)', default: false, localService: true }
+  ];
+  var ttsNextId = 0, ttsMap = {};
+
+  function NativeUtterance(text) {
+    this.text = text || '';
+    this.lang = '';
+    this.rate = 1;
+    this.pitch = 1;
+    this.voice = null;
+    this.volume = 1;
+    this.onstart = null;
+    this.onend = null;
+    this.onerror = null;
+  }
+
+  var synth = {
+    speaking: false,
+    paused: false,
+    pending: false,
+    getVoices: function () { return ttsVoices.slice(); },
+    speak: function (u) {
+      var id = ++ttsNextId;
+      ttsMap[id] = u;
+      synth.speaking = true;
+      try { if (u.onstart) u.onstart(); } catch (e) {}
+      bridge.ttsSpeak(String(u.text || ''), String(u.lang || 'en-US'),
+        Number(u.rate || 1), id);
+    },
+    cancel: function () {
+      synth.speaking = false;
+      try { bridge.ttsStop(); } catch (e) {}
+    },
+    pause: function () {},
+    resume: function () {},
+    onvoiceschanged: null
+  };
+
+  window.__ttsDone = function (id) {
+    var u = ttsMap[id]; delete ttsMap[id];
+    synth.speaking = false;
+    if (u && u.onend) { try { u.onend(); } catch (e) {} }
+  };
+  window.__ttsError = function (id) {
+    var u = ttsMap[id]; delete ttsMap[id];
+    synth.speaking = false;
+    if (u && u.onerror) { try { u.onerror({ error: 'synthesis-failed' }); } catch (e) {} }
+  };
+
+  /* ---------- SpeechRecognition -> Android SpeechRecognizer ---------- */
+  var recNextId = 0, recMap = {};
+
+  function makeResultEvent(alts, isFinal) {
+    var res = [];
+    for (var i = 0; i < alts.length; i++) {
+      res.push({ transcript: alts[i], confidence: isFinal ? 0.9 : 0.5 });
+    }
+    res.isFinal = !!isFinal;
+    return { resultIndex: 0, results: [res] };
+  }
+
+  function NativeRecognition() {
+    this.lang = 'en-US';
+    this.continuous = false;
+    this.interimResults = false;
+    this.maxAlternatives = 5;
+    this.onresult = null;
+    this.onerror = null;
+    this.onend = null;
+    this.onstart = null;
+    this.onaudiostart = null;
+    this.onaudioend = null;
+    this._id = ++recNextId;
+    recMap[this._id] = this;
+    this._final = null;
+  }
+  NativeRecognition.prototype.start = function () {
+    var self = this;
+    self._final = null;
+    try { if (self.onstart) self.onstart(); } catch (e) {}
+    bridge.recStart(String(self.lang || 'en-US'), self._id);
+  };
+  NativeRecognition.prototype.stop = function () {
+    try { bridge.recStop(); } catch (e) {}
+  };
+  NativeRecognition.prototype.abort = function () {
+    try { bridge.recAbort(); } catch (e) {}
+  };
+
+  window.__recPartial = function (id, alts) {
+    var r = recMap[id];
+    if (r && r.onresult) { try { r.onresult(makeResultEvent(alts || [], false)); } catch (e) {} }
+  };
+  window.__recFinal = function (id, alts) {
+    var r = recMap[id];
+    if (!r) return;
+    r._final = alts || [];
+    if (r.onresult) { try { r.onresult(makeResultEvent(r._final, true)); } catch (e) {} }
+    if (r.onend) { try { r.onend(); } catch (e) {} }
+  };
+  window.__recError = function (id, err) {
+    var r = recMap[id];
+    if (!r) return;
+    if (r.onerror) { try { r.onerror({ error: String(err || 'unknown') }); } catch (e) {} }
+    if (r.onend) { try { r.onend(); } catch (e) {} }
+  };
+  window.__recEnd = function (id) {
+    var r = recMap[id];
+    if (r && r.onend) { try { r.onend(); } catch (e) {} }
+  };
+
+  /* Install, shadowing the WebView's missing globals. */
+  function install(name, value) {
+    try {
+      Object.defineProperty(window, name,
+        { value: value, configurable: true, writable: true });
+    } catch (e) {
+      try { window[name] = value; } catch (e2) {}
+    }
+  }
+  install('SpeechSynthesisUtterance', NativeUtterance);
+  install('speechSynthesis', synth);
+  install('SpeechRecognition', NativeRecognition);
+  install('webkitSpeechRecognition', NativeRecognition);
+})();
+
+</script>
+
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:,">
+<title>Allenamento Pronuncia Inglese</title>
+<style>
+  :root{
+    --bg:#eef3f1; --surface:#ffffff; --surface2:#e3ede9; --ink:#13201c; --muted:#5a6d66;
+    --teal:#0d6e5f; --teal-dark:#084f43; --amber:#e8a020; --amber-soft:#fdf0d3;
+    --red:#c0392b; --green:#1a8a4a; --line:#d3dfda; --mic:#c0392b;
+    --shadow:0 10px 30px rgba(13,60,50,.12);
+  }
+  @media (prefers-color-scheme: dark){
+    :root{ --bg:#0d1714; --surface:#17241f; --surface2:#1e2f28; --ink:#edf4f1; --muted:#9db3aa;
+      --teal:#2bb79b; --teal-dark:#2bb79b; --amber:#f0b23e; --amber-soft:#33280f;
+      --red:#ff7a6b; --green:#4ade80; --line:#2a3d35; --mic:#e04a3a; --shadow:0 10px 30px rgba(0,0,0,.4); }
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font-family:ui-rounded,"SF Pro Rounded",system-ui,-apple-system,"Segoe UI",sans-serif;
+    padding-bottom:max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px));}
+  button{font:inherit;cursor:pointer;min-height:44px}
+  button:focus-visible{outline:3px solid var(--amber);outline-offset:2px}
+  .wrap{max-width:760px;margin:0 auto;padding:18px 16px 40px}
+
+  /* progress strip */
+  .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:14px}
+  .stat{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:10px 6px;text-align:center}
+  .stat b{display:block;font-size:22px;line-height:1.1}
+  .stat span{font-size:12px;color:var(--muted)}
+  @media (max-width:480px){ .stat b{font-size:19px} .stat span{font-size:11px} }
+  .bar{height:8px;background:var(--surface2);border-radius:99px;overflow:hidden;margin-bottom:18px}
+  .bar i{display:block;height:100%;width:0;background:var(--amber);border-radius:99px;transition:width .5s ease}
+
+  /* level tabs */
+  .tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px}
+  .tab{border:1.5px solid var(--line);background:var(--surface);color:var(--ink);
+    border-radius:99px;padding:9px 16px;font-weight:600;font-size:15px}
+  .tab[aria-pressed="true"]{background:var(--teal);border-color:var(--teal);color:#fff}
+  @media (prefers-color-scheme: dark){ .tab[aria-pressed="true"]{color:#06231c} }
+
+  /* main card */
+  .card{background:var(--surface);border:1px solid var(--line);border-radius:24px;
+    box-shadow:var(--shadow);padding:28px 22px 24px;text-align:center}
+  .step{font-size:13px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--teal)}
+  .word{font-size:clamp(44px,11vw,72px);font-weight:800;line-height:1.05;margin:10px 0 4px;overflow-wrap:anywhere}
+  .ipa{color:var(--muted);font-size:19px}
+  .meaning{font-size:20px;margin-top:10px}
+  .meaning b{color:var(--teal-dark)}
+  .tip{margin:14px auto 0;max-width:480px;background:var(--amber-soft);border-radius:12px;
+    padding:10px 14px;font-size:15px;line-height:1.45}
+
+  /* sound wave */
+  .wave{display:flex;gap:4px;justify-content:center;align-items:center;height:34px;margin:18px 0 4px}
+  .wave i{width:5px;height:8px;border-radius:99px;background:var(--teal);opacity:.35}
+  .wave.on i{opacity:1;animation:bounce .7s ease-in-out infinite alternate}
+  .wave i:nth-child(2){animation-delay:.08s}.wave i:nth-child(3){animation-delay:.16s}
+  .wave i:nth-child(4){animation-delay:.24s}.wave i:nth-child(5){animation-delay:.32s}
+  .wave i:nth-child(6){animation-delay:.4s}.wave i:nth-child(7){animation-delay:.48s}
+  .wave i:nth-child(8){animation-delay:.56s}.wave i:nth-child(9){animation-delay:.64s}
+  .wave.listen i{background:var(--mic)}
+  @keyframes bounce{from{height:8px}to{height:32px}}
+  @media (prefers-reduced-motion: reduce){ .wave.on i{animation:none;height:20px} .bar i{transition:none} }
+
+  .actions{display:flex;gap:12px;justify-content:center;flex-wrap:wrap;margin-top:14px}
+  .big{border:none;border-radius:18px;padding:16px 26px;font-size:19px;font-weight:800;
+    display:inline-flex;align-items:center;gap:10px;min-height:60px}
+  .big svg{width:26px;height:26px;flex:none}
+  .listen-btn{background:var(--teal);color:#fff}
+  @media (prefers-color-scheme: dark){ .listen-btn{color:#06231c} }
+  .mic-btn{background:var(--mic);color:#fff}
+  .mic-btn.recording{animation:pulse 1s ease-in-out infinite}
+  @keyframes pulse{0%,100%{box-shadow:0 0 0 0 rgba(224,74,58,.5)}50%{box-shadow:0 0 0 14px rgba(224,74,58,0)}}
+  @media (prefers-reduced-motion: reduce){ .mic-btn.recording{animation:none} }
+  .big:disabled{opacity:.45;cursor:not-allowed}
+  .hint{color:var(--muted);font-size:14.5px;margin-top:12px;min-height:21px}
+
+  .opts{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:16px}
+  .opt{border:1.5px solid var(--line);background:transparent;color:var(--ink);border-radius:99px;
+    padding:8px 15px;font-size:14.5px;font-weight:600}
+  .opt[aria-pressed="true"]{background:var(--surface2);border-color:var(--teal);color:var(--teal-dark)}
+
+  /* result */
+  .result{margin-top:20px;border-top:1px solid var(--line);padding-top:18px;display:none}
+  .result.show{display:block}
+  .score{font-size:52px;font-weight:800;line-height:1}
+  .stars{font-size:30px;letter-spacing:4px;margin:6px 0;color:var(--amber)}
+  .stars .off{color:var(--line)}
+  .verdict{font-size:19px;font-weight:700}
+  .heard{color:var(--muted);font-size:16px;margin-top:6px}
+  .heard b{color:var(--ink)}
+  .next-btn{background:var(--amber);color:#3a2703;border:none;border-radius:16px;
+    padding:14px 28px;font-size:18px;font-weight:800;margin-top:16px;min-height:56px}
+
+  .alert{display:none;margin-top:16px;background:var(--amber-soft);border-radius:14px;
+    padding:14px 16px;font-size:15.5px;line-height:1.5;text-align:left}
+  .alert.show{display:block}
+
+  /* word list */
+  details{margin-top:20px;background:var(--surface);border:1px solid var(--line);border-radius:18px}
+  summary{padding:16px 18px;font-weight:700;font-size:17px;cursor:pointer;min-height:44px}
+  .words{display:flex;flex-wrap:wrap;gap:8px;padding:0 16px 18px}
+  .chip{border:1.5px solid var(--line);background:transparent;color:var(--ink);border-radius:12px;
+    padding:9px 13px;font-size:15px;font-weight:600}
+  .chip.current{border-color:var(--amber);background:var(--amber-soft)}
+  .chip.done{border-color:var(--green);color:var(--green)}
+  .how{margin-top:20px;color:var(--muted);font-size:15px;line-height:1.6;padding:0 4px}
+  .how b{color:var(--ink)}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="stats" aria-label="I tuoi progressi in questa sessione">
+    <div class="stat"><b id="stDone">0</b><span>parole provate</span></div>
+    <div class="stat"><b id="stGood">0</b><span>pronunce buone</span></div>
+    <div class="stat"><b id="stStreak">0</b><span>di fila</span></div>
+    <div class="stat"><b id="stAvg">–</b><span>punteggio medio</span></div>
+  </div>
+  <div class="bar" aria-hidden="true"><i id="barFill"></i></div>
+
+  <div class="tabs" role="group" aria-label="Scegli il livello">
+    <button class="tab" data-level="facile" aria-pressed="true">Facile</button>
+    <button class="tab" data-level="medio" aria-pressed="false">Medio</button>
+    <button class="tab" data-level="difficile" aria-pressed="false">Difficile</button>
+    <button class="tab" data-level="frasi" aria-pressed="false">Frasi brevi</button>
+  </div>
+
+  <main class="card">
+    <div class="step" id="stepLabel">1 · Ascolta la parola</div>
+    <div class="word" id="word">—</div>
+    <div class="ipa" id="ipa"></div>
+    <div class="meaning" id="meaning"></div>
+    <p class="tip" id="tip"></p>
+
+    <div class="wave" id="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+
+    <div class="actions">
+      <button class="big listen-btn" id="listenBtn">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4z" fill="currentColor" stroke="none"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.4 5.6a9 9 0 0 1 0 12.8"/></svg>
+        Ascolta
+      </button>
+      <button class="big mic-btn" id="micBtn">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2.5" width="6" height="11" rx="3" fill="currentColor" stroke="none"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0"/><path d="M12 18v3.5"/></svg>
+        <span id="micLabel">Ripeti tu</span>
+      </button>
+    </div>
+    <p class="hint" id="hint" role="status" aria-live="polite">Tocca «Ascolta», poi ripeti la parola ad alta voce.</p>
+
+    <div class="opts">
+      <button class="opt" id="slowBtn" aria-pressed="false">Lento</button>
+      <button class="opt" id="accentBtn" aria-pressed="false">Accento: americano</button>
+      <button class="opt" id="hideBtn" aria-pressed="false">Nascondi la parola</button>
+    </div>
+
+    <div class="alert" id="alert" role="alert"></div>
+
+    <section class="result" id="result" aria-live="polite">
+      <div class="score" id="score">0%</div>
+      <div class="stars" id="stars" aria-hidden="true"></div>
+      <div class="verdict" id="verdict"></div>
+      <p class="heard" id="heard"></p>
+      <button class="next-btn" id="nextBtn">Parola successiva →</button>
+    </section>
+  </main>
+
+  <details>
+    <summary>Elenco delle parole</summary>
+    <div class="words" id="wordList"></div>
+  </details>
+
+  <p class="how"><b>Come funziona:</b> 1) tocca <b>Ascolta</b> e senti la parola in inglese;
+  2) tocca <b>Ripeti tu</b> e dilla ad alta voce vicino al telefono;
+  3) l'app ascolta e ti dà un punteggio. Se non capisce bene, riprova parlando
+  un po' più lentamente e scandendo le sillabe.</p>
+</div>
+
+<script>
+"use strict";
+/* en, it, ipa, tip (consiglio in italiano) */
+var WORDS = {
+facile:[
+ ["hello","ciao","/həˈloʊ/","La H si soffia appena: «hel-LÒU»."],
+ ["thank you","grazie","/ˈθæŋk juː/","Il TH è con la lingua tra i denti: soffia «thank»."],
+ ["please","per favore","/pliːz/","Finisce con una Z dolce: «plìiz»."],
+ ["water","acqua","/ˈwɔːtər/","In americano la T suona quasi D: «uò-der»."],
+ ["house","casa","/haʊs/","«Hàus»: la OU è come in «ciao» ma più aperta."],
+ ["friend","amico","/frend/","Una sillaba sola: «frènd», con la D finale chiara."],
+ ["good","buono / bene","/ɡʊd/","La OO è breve, tra U e O: «gùd»."],
+ ["morning","mattina","/ˈmɔːrnɪŋ/","Finisce con NG nasale: «mòr-ning», senza G dura."],
+ ["day","giorno","/deɪ/","«Dèi»: la A scivola verso la I."],
+ ["book","libro","/bʊk/","OO breve come in «good»: «bùk»."],
+ ["dog","cane","/dɔːɡ/","O lunga e aperta: «dòog»."],
+ ["cat","gatto","/kæt/","La A è tra A ed E: «kèt» con la bocca aperta."],
+ ["school","scuola","/skuːl/","OO lunga: «skùul»."],
+ ["work","lavoro / lavorare","/wɜːrk/","«Uèrk»: la O quasi sparisce, suona «er»."],
+ ["time","tempo / ora","/taɪm/","«Tàim»: la I scivola, come in «mai»."],
+ ["people","gente / persone","/ˈpiːpəl/","«Pìi-pol»: accento sulla prima sillaba."],
+ ["family","famiglia","/ˈfæməli/","Tre sillabe leggere: «fè-me-li»."],
+ ["happy","felice","/ˈhæpi/","H soffiata e A aperta: «hè-pi»."],
+ ["phone","telefono","/foʊn/","PH si legge F: «fòun»."],
+ ["money","soldi","/ˈmʌni/","La O suona A breve: «mà-ni»."]
+],
+medio:[
+ ["weather","tempo (meteo)","/ˈweðər/","Il TH qui è dolce e vibrante: «uè-der»."],
+ ["breakfast","colazione","/ˈbrekfəst/","«Brèk-fest»: la EA è una E breve."],
+ ["daughter","figlia","/ˈdɔːtər/","GH non si pronuncia: «dò-ter»."],
+ ["through","attraverso","/θruː/","TH soffiato + U lunga: «thrùu»."],
+ ["enough","abbastanza","/ɪˈnʌf/","GH finale suona F: «i-nàf»."],
+ ["schedule","orario / programma","/ˈskedʒuːl/","In americano: «skè-giul»."],
+ ["vegetables","verdure","/ˈvedʒtəbəlz/","Spesso 3 sillabe: «vèc-te-bolz»."],
+ ["comfortable","comodo","/ˈkʌmftəbəl/","Si accorcia: «kàmf-te-bol»."],
+ ["Wednesday","mercoledì","/ˈwenzdeɪ/","La prima D non si dice: «uènz-dei»."],
+ ["island","isola","/ˈaɪlənd/","La S è muta: «ài-lend»."],
+ ["answer","risposta / rispondere","/ˈænsər/","La W è muta: «èn-ser»."],
+ ["business","affari / lavoro","/ˈbɪznəs/","Due sillabe: «bìz-nes», la I centrale sparisce."],
+ ["airport","aeroporto","/ˈerpɔːrt/","«Èr-port»: accento sulla prima."],
+ ["journey","viaggio","/ˈdʒɜːrni/","La J è come «gi» dolce: «gièr-ni»."],
+ ["knowledge","conoscenza","/ˈnɑːlɪdʒ/","K muta, finisce «-leg» dolce: «nò-lig»."],
+ ["library","biblioteca","/ˈlaɪbreri/","«Lài-bre-ri»: tre sillabe, non «librai»."],
+ ["restaurant","ristorante","/ˈrestərɑːnt/","«Rès-te-rant»: accento all'inizio."],
+ ["hospital","ospedale","/ˈhɑːspɪtəl/","«Hòs-pi-tol»: H soffiata."],
+ ["important","importante","/ɪmˈpɔːrtənt/","Accento in mezzo: «im-PÒR-tent»."],
+ ["language","lingua / linguaggio","/ˈlæŋɡwɪdʒ/","«Lèng-guig»: finisce con suono dolce."]
+],
+difficile:[
+ ["thoroughly","a fondo / completamente","/ˈθʌrəli/","TH soffiato e sillabe leggere: «thà-re-li»."],
+ ["entrepreneur","imprenditore","/ˌɑːntrəprəˈnɜːr/","Accento alla fine: «on-tre-pre-NÈR»."],
+ ["squirrel","scoiattolo","/ˈskwɜːrəl/","Una sillaba e mezza: «skuè-rol»."],
+ ["rural","rurale / di campagna","/ˈrʊrəl/","Due R vicine: «rù-rol»."],
+ ["choir","coro","/ˈkwaɪər/","CH suona K: «kuài-er»."],
+ ["colonel","colonnello","/ˈkɜːrnəl/","Si legge come «kernel»: «kèr-nol»."],
+ ["mischievous","birichino / dispettoso","/ˈmɪstʃɪvəs/","Accento all'inizio: «mìs-ci-ves»."],
+ ["pronunciation","pronuncia","/prəˌnʌnsiˈeɪʃən/","Attenzione: «pro-nan-si-ÈI-scen», non «pro-naun»."],
+ ["particularly","in particolare","/pərˈtɪkjələrli/","Cinque sillabe: «per-TÌ-kiu-ler-li»."],
+ ["February","febbraio","/ˈfebrʊeri/","La prima R spesso si salta: «fè-biu-e-ri»."],
+ ["temperature","temperatura","/ˈtemprətʃər/","Si accorcia: «tèm-pre-cer»."],
+ ["anxiety","ansia","/æŋˈzaɪəti/","La X suona «gz»: «eng-ZÀI-e-ti»."],
+ ["queue","coda / fila","/kjuː/","Solo la Q si sente: «kiùu»."],
+ ["recipe","ricetta","/ˈresəpi/","Tre sillabe: «rè-se-pi», non «ri-sàip»."],
+ ["awry","storto / andato male","/əˈraɪ/","Accento alla fine: «e-RÀI»."],
+ ["worcestershire","(salsa) Worcestershire","/ˈwʊstərʃər/","Si accorcia molto: «ùs-ter-scer»."]
+],
+frasi:[
+ ["good morning","buongiorno","/ɡʊd ˈmɔːrnɪŋ/","Lega le parole: «gud-MÒR-ning»."],
+ ["how are you","come stai?","/haʊ ɑːr juː/","Veloce diventa «hau-ÀR-iu»."],
+ ["nice to meet you","piacere di conoscerti","/naɪs tə miːt juː/","«Nàis te MÌIT iu»: il «to» è leggerissimo."],
+ ["where is the station","dov'è la stazione?","/wer ɪz ðə ˈsteɪʃən/","«Uèr iz de STÈI-scen»."],
+ ["I would like a coffee","vorrei un caffè","/aɪ wʊd laɪk ə ˈkɔːfi/","«Ai ud LÀIK e KÒ-fi»."],
+ ["how much does it cost","quanto costa?","/haʊ mʌtʃ dʌz ɪt kɔːst/","«Hau MÀC daz it KÒST»."],
+ ["I don't understand","non capisco","/aɪ doʊnt ˌʌndərˈstænd/","«Ai dòunt an-der-STÈND»."],
+ ["can you help me","puoi aiutarmi?","/kæn juː help miː/","«Ken iu HÈLP mii»."],
+ ["see you tomorrow","a domani","/siː juː təˈmɑːroʊ/","«Sii iu te-MÒ-rou»."],
+ ["I live in Bologna","vivo a Bologna","/aɪ lɪv ɪn bəˈloʊnjə/","«Ai lìv in be-LÒU-gna»."],
+ ["I work in a bank","lavoro in banca","/aɪ wɜːrk ɪn ə bæŋk/","«Ai uèrk in e BÈNK»."],
+ ["thank you very much","grazie mille","/ˈθæŋk juː ˈveri mʌtʃ/","TH soffiato: «thank iu vèri màc»."]
+]};
+
+var level="facile", idx=0, order=[], slow=false, british=false, hidden=false;
+var stats={done:0,good:0,streak:0,total:0};
+var passed={}; /* level+word -> true */
+
+var $=function(id){return document.getElementById(id)};
+function list(){return WORDS[level]}
+function current(){return list()[order[idx]]}
+
+function shuffle(n){var a=[];for(var i=0;i<n;i++)a.push(i);
+  for(var j=n-1;j>0;j--){var k=Math.floor(Math.random()*(j+1));var t=a[j];a[j]=a[k];a[k]=t}return a}
+
+function showWord(){
+  var w=current();
+  $("word").textContent = hidden ? "• • •" : w[0];
+  $("ipa").textContent = hidden ? "" : w[2];
+  $("meaning").innerHTML = "Significa: <b></b>";
+  $("meaning").querySelector("b").textContent = w[1];
+  $("tip").textContent = "Consiglio: " + w[3];
+  $("result").classList.remove("show");
+  $("alert").classList.remove("show");
+  $("stepLabel").textContent = "1 · Ascolta la parola";
+  $("hint").textContent = "Tocca «Ascolta», poi ripeti la parola ad alta voce.";
+  renderList();
+}
+function renderList(){
+  var box=$("wordList"); box.innerHTML="";
+  list().forEach(function(w,i){
+    var b=document.createElement("button");
+    b.className="chip"+(order[idx]===i?" current":"")+(passed[level+":"+w[0]]?" done":"");
+    b.textContent=(passed[level+":"+w[0]]?"✓ ":"")+w[0];
+    b.addEventListener("click",function(){ idx=order.indexOf(i); stopAll(); showWord(); speak(); });
+    box.appendChild(b);
+  });
+}
+function updateStats(){
+  $("stDone").textContent=stats.done;
+  $("stGood").textContent=stats.good;
+  $("stStreak").textContent=stats.streak;
+  $("stAvg").textContent=stats.done?Math.round(stats.total/stats.done)+"%":"–";
+  $("barFill").style.width=(list().length?Math.round(100*Object.keys(passed).filter(function(k){return k.indexOf(level+":")===0}).length/list().length):0)+"%";
+}
+
+/* ---------- voce (ascolto) ---------- */
+function pickVoice(){
+  var vs=window.speechSynthesis?speechSynthesis.getVoices():[];
+  var want=british?"en-GB":"en-US";
+  return vs.filter(function(v){return v.lang.replace("_","-")===want})[0]
+      || vs.filter(function(v){return v.lang.indexOf("en")===0})[0] || null;
+}
+function speak(){
+  if(!("speechSynthesis" in window)){ showAlert("Questo browser non sa leggere ad alta voce. Prova con Chrome sul telefono."); return; }
+  speechSynthesis.cancel();
+  var u=new SpeechSynthesisUtterance(current()[0]);
+  u.lang=british?"en-GB":"en-US";
+  var v=pickVoice(); if(v)u.voice=v;
+  u.rate=slow?0.55:0.88;
+  var wave=$("wave");
+  u.onstart=function(){wave.classList.add("on");wave.classList.remove("listen")};
+  u.onend=u.onerror=function(){wave.classList.remove("on");
+    $("stepLabel").textContent="2 · Ora ripeti tu";
+    $("hint").textContent="Tocca «Ripeti tu» e dì la parola ad alta voce.";};
+  speechSynthesis.speak(u);
+}
+if("speechSynthesis" in window) speechSynthesis.onvoiceschanged=function(){};
+
+/* ---------- microfono (ripetizione) ---------- */
+var Rec=window.SpeechRecognition||window.webkitSpeechRecognition;
+var rec=null, listening=false;
+function stopAll(){
+  if("speechSynthesis" in window)speechSynthesis.cancel();
+  if(rec&&listening){try{rec.abort()}catch(e){}}
+  setListening(false);
+}
+function setListening(on){
+  listening=on;
+  $("micBtn").classList.toggle("recording",on);
+  $("micLabel").textContent=on?"Sto ascoltando…":"Ripeti tu";
+  var wave=$("wave");
+  wave.classList.toggle("on",on); wave.classList.toggle("listen",on);
+}
+function showAlert(msg){ var a=$("alert"); a.textContent=msg; a.classList.add("show"); }
+
+function listen(){
+  if(listening){ if(rec)try{rec.stop()}catch(e){} return; }
+  if(!Rec){
+    showAlert("Questo browser non può ascoltare la tua voce. Apri la pagina con Chrome (su Android va benissimo) e riprova: lì il microfono funziona. Intanto puoi comunque ascoltare le parole e ripeterle ad alta voce.");
+    return;
+  }
+  if("speechSynthesis" in window)speechSynthesis.cancel();
+  $("alert").classList.remove("show");
+  $("result").classList.remove("show");
+  rec=new Rec();
+  rec.lang=british?"en-GB":"en-US";
+  rec.interimResults=true;
+  rec.maxAlternatives=5;
+  var finalAlts=null, interim="";
+  rec.onresult=function(ev){
+    for(var i=ev.resultIndex;i<ev.results.length;i++){
+      var r=ev.results[i];
+      if(r.isFinal){ finalAlts=[]; for(var j=0;j<r.length;j++)finalAlts.push(r[j].transcript); }
+      else interim=r[0].transcript;
+    }
+    if(interim)$("hint").textContent="Ho sentito finora: «"+interim+"»…";
+  };
+  rec.onerror=function(ev){
+    setListening(false);
+    if(ev.error==="not-allowed"||ev.error==="service-not-allowed"){
+      $("stepLabel").textContent="2 · Ora ripeti tu";
+      $("hint").textContent="Serve il permesso per usare il microfono.";
+      showAlert("Il microfono è bloccato. Tocca l'icona del lucchetto (o le impostazioni del sito) nella barra del browser e consenti l'uso del microfono, poi riprova.");
+    }
+    else if(ev.error==="no-speech")
+      $("hint").textContent="Non ho sentito nulla. Avvicina il telefono e riprova, parlando un po' più forte.";
+    else if(ev.error!=="aborted")
+      $("hint").textContent="Qualcosa è andato storto ("+ev.error+"). Riprova.";
+  };
+  rec.onend=function(){
+    setListening(false);
+    if(finalAlts&&finalAlts.length) evaluate(finalAlts);
+    else if($("hint").textContent.indexOf("Ho sentito")===0)
+      $("hint").textContent="Non sono riuscito a capire. Riprova scandendo bene la parola.";
+  };
+  try{ rec.start(); setListening(true);
+    $("stepLabel").textContent="2 · Ti sto ascoltando";
+    $("hint").textContent="Dì la parola ora, ad alta voce…";
+  }catch(e){ setListening(false); }
+}
+
+/* ---------- valutazione ---------- */
+function norm(s){return s.toLowerCase().replace(/[^a-z' ]/g," ").replace(/\s+/g," ").trim()}
+function lev(a,b){
+  var m=a.length,n=b.length,d=[],i,j;
+  for(i=0;i<=m;i++){d[i]=[i]} for(j=0;j<=n;j++){d[0][j]=j}
+  for(i=1;i<=m;i++)for(j=1;j<=n;j++)
+    d[i][j]=Math.min(d[i-1][j]+1,d[i][j-1]+1,d[i-1][j-1]+(a[i-1]===b[j-1]?0:1));
+  return d[m][n];
+}
+function similarity(a,b){
+  if(!a||!b)return 0;
+  if(a===b)return 1;
+  var s=1-lev(a,b)/Math.max(a.length,b.length);
+  /* per le frasi: quanto parole giuste, in ordine approssimativo */
+  var aw=a.split(" "),bw=b.split(" ");
+  if(aw.length>1||bw.length>1){
+    var hit=0; aw.forEach(function(w){ if(bw.indexOf(w)>=0)hit++; });
+    s=Math.max(s, hit/Math.max(aw.length,bw.length));
+  }
+  return s;
+}
+function evaluate(alts){
+  var target=norm(current()[0]), best=0, bestHeard=alts[0];
+  alts.forEach(function(a){ var s=similarity(target,norm(a)); if(s>best){best=s;bestHeard=a;} });
+  var score=Math.round(best*100);
+  if(score>=92)score=100; else if(score>=80)score=Math.max(score,85);
+  stats.done++; stats.total+=score;
+  var good=score>=70;
+  if(good){stats.good++;stats.streak++;passed[level+":"+current()[0]]=true;} else stats.streak=0;
+  updateStats(); renderList();
+
+  var stars=score>=95?5:score>=85?4:score>=70?3:score>=50?2:score>=30?1:0;
+  $("score").textContent=score+"%";
+  $("score").style.color=score>=70?"var(--green)":score>=45?"var(--amber)":"var(--red)";
+  var st=""; for(var i=0;i<5;i++)st+='<span class="'+(i<stars?"":"off")+'">★</span>';
+  $("stars").innerHTML=st;
+  $("verdict").textContent=
+    score===100?"Perfetto! Pronuncia esatta.":
+    score>=85?"Ottimo, quasi perfetto!":
+    score>=70?"Bene! Si capisce chiaramente.":
+    score>=45?"Ci sei quasi: riascolta e riprova.":
+    "Non ancora: ascolta di nuovo, anche al rallentatore, e riprova.";
+  $("heard").innerHTML="Hai detto: <b></b> · Parola giusta: <b></b>";
+  var bs=$("heard").querySelectorAll("b");
+  bs[0].textContent="«"+bestHeard.trim()+"»"; bs[1].textContent=current()[0];
+  $("stepLabel").textContent="3 · La tua valutazione";
+  $("hint").textContent=good?"Bravo! Puoi riprovare per il 100% oppure passare oltre.":"Riprova pure: prima riascolta la parola.";
+  $("result").classList.add("show");
+  if(hidden){hidden=false;$("hideBtn").setAttribute("aria-pressed","false");$("hideBtn").textContent="Nascondi la parola";
+    $("word").textContent=current()[0];$("ipa").textContent=current()[2];}
+}
+
+/* ---------- controlli ---------- */
+$("listenBtn").addEventListener("click",speak);
+$("micBtn").addEventListener("click",listen);
+$("nextBtn").addEventListener("click",function(){
+  stopAll(); idx=(idx+1)%order.length; showWord(); speak();
+});
+$("slowBtn").addEventListener("click",function(){
+  slow=!slow; this.setAttribute("aria-pressed",slow); this.textContent=slow?"Lento ✓":"Lento"; speak();
+});
+$("accentBtn").addEventListener("click",function(){
+  british=!british; this.setAttribute("aria-pressed",british);
+  this.textContent=british?"Accento: britannico":"Accento: americano"; speak();
+});
+$("hideBtn").addEventListener("click",function(){
+  hidden=!hidden; this.setAttribute("aria-pressed",hidden);
+  this.textContent=hidden?"Mostra la parola":"Nascondi la parola"; showWord();
+});
+document.querySelectorAll(".tab").forEach(function(t){
+  t.addEventListener("click",function(){
+    document.querySelectorAll(".tab").forEach(function(x){x.setAttribute("aria-pressed","false")});
+    t.setAttribute("aria-pressed","true");
+    level=t.dataset.level; order=shuffle(list().length); idx=0;
+    stopAll(); updateStats(); showWord();
+  });
+});
+
+order=shuffle(list().length);
+updateStats(); showWord();
+if(!Rec) showAlert("Nota: questo browser non può ascoltare la tua voce, quindi la valutazione non è attiva qui. Apri la pagina con Chrome sul telefono Android per usare il microfono. L'ascolto delle parole funziona comunque.");
+</script>
+</body>
+</html>
