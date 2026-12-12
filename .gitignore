@@ -1,0 +1,26 @@
+# Build output
+app/build/
+build/
+.gradle/
+build-manual/
+*.apk
+*.aab
+*.idsig
+
+# Local toolchain and downloads (not part of the repo)
+toolchain/
+downloads/
+
+# Local config and keys
+local.properties
+debug.keystore
+*.jks
+*.keystore
+
+# IDE
+.idea/
+*.iml
+
+# Generati in CI (binari, fuori dal repository)
+gradle/wrapper/gradle-wrapper.jar
+app/src/main/res/mipmap-*/ic_launcher.png
